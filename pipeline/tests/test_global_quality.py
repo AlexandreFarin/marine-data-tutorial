@@ -8,7 +8,7 @@ from pathlib import Path
 import h3
 import numpy as np
 import pandas as pd
-from pyproj import Geod
+from pyproj import Geod, Transformer
 from shapely import Point, from_wkt
 
 from ais_pipeline.global_windows import project_window, window_members_group
@@ -68,6 +68,26 @@ class GlobalQualityTests(unittest.TestCase):
         a = window_members_group(self.circle(179.999, 50))
         b = window_members_group(self.circle(-70, -50))
         self.assertNotEqual(a.projection_definition.iloc[0], b.projection_definition.iloc[0])
+
+    def test_geodesic_projection_matches_proj_aeqd(self):
+        rng = np.random.default_rng(7)
+        centres = [(-155, 20), (151, -34), (179.999, 0), (-179.999, -10), (0, 89.99), (80, -89.99), (0, 90)]
+        centres += [(rng.uniform(-180, 180), rng.uniform(-85, 85)) for _ in range(50)]
+        for lon0, lat0 in centres:
+            for reach in (100, 5000, 200_000):
+                with self.subTest(lon=lon0, lat=lat0, reach=reach):
+                    lon, lat, _ = GEOD.fwd(np.full(25, lon0), np.full(25, lat0),
+                                           rng.uniform(0, 360, 25), rng.uniform(0, reach, 25))
+                    lon[0], lat[0] = lon0, lat0
+                    x, y, definition, status = project_window(lon, lat)
+                    self.assertEqual(status, "projected")
+                    px, py = Transformer.from_crs(4326, definition, always_xy=True).transform(lon, lat)
+                    # Same metric space as PROJ: identical pairwise distances (axes may differ at a pole).
+                    ours = np.hypot(x[:, None] - x, y[:, None] - y)
+                    proj = np.hypot(px[:, None] - px, py[:, None] - py)
+                    self.assertLess(np.max(np.abs(ours - proj)), 1e-3)
+                    if abs(lat0) < 89:
+                        self.assertLess(np.max(np.hypot(x - px, y - py)), 1e-3)
 
 
 class GlobalLandTests(unittest.TestCase):

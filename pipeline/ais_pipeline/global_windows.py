@@ -3,11 +3,11 @@ import hashlib
 
 import numpy as np
 import pandas as pd
-from pyproj import Geod, Transformer
-from pyproj.exceptions import ProjError
+from pyproj import Geod
 
 from .quality_numeric import MIN_WINDOW_S, fit_circle
 
+GEOD = Geod(ellps="WGS84")
 MAX_WINDOW_RADIUS_M = 250_000.0
 PROJECTION_COLUMNS = ["projection_definition", "projection_status", "window_evaluable"]
 MEMBER_COLUMNS = [
@@ -23,20 +23,25 @@ def project_window(lon, lat):
 
     Widely separated reports are retained as evidence but cannot support one local
     geometric fit. Geodesic neighbour checks remain independent of this decision.
+
+    The ellipsoidal AEQD projection is the geodesic distance and azimuth from its
+    centre, so the coordinates come straight from the Geod.inv call that also checks
+    the extent. Building a pyproj Transformer per window gives the same coordinates
+    (to well below a millimetre) but costs several milliseconds per window. At a pole
+    the axes may be rotated or mirrored relative to PROJ; distances, and therefore
+    every fitted quantity, are unchanged.
     """
     lon, lat = np.asarray(lon, float), np.asarray(lat, float)
-    _, _, distances = Geod(ellps="WGS84").inv(
+    azimuths, _, distances = GEOD.inv(
         np.full(len(lon), lon[0]), np.full(len(lat), lat[0]), lon, lat)
     if not np.isfinite(distances).all() or np.max(distances) > MAX_WINDOW_RADIUS_M:
         return None, None, None, "nonlocal_extent"
     definition = f"+proj=aeqd +lat_0={lat[0]:.12f} +lon_0={lon[0]:.12f} +datum=WGS84 +units=m +no_defs"
-    try:
-        x, y = Transformer.from_crs(4326, definition, always_xy=True).transform(lon, lat, errcheck=True)
-    except ProjError:
-        return None, None, definition, "projection_failed"
+    bearings = np.radians(azimuths)
+    x, y = distances * np.sin(bearings), distances * np.cos(bearings)
     if not np.isfinite([x, y]).all():
         return None, None, definition, "projection_failed"
-    return np.asarray(x), np.asarray(y), definition, "projected"
+    return x, y, definition, "projected"
 
 
 def window_members_group(pdf):
